@@ -33,3 +33,7 @@ pkgmeta.yaml
 
 # Ignore compiled Lua bytecode (rare, but just in case)
 *.luac
+
+# Local-only tests
+tests/
+.busted
