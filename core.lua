@@ -33,16 +33,7 @@ end
 
 -- Queue this up to ride along on Blizzard's own shout, or just holler it ourselves!
 local pending
-local originalAddMessage
-local intercepting = false
-
--- Nothing left to catch, back to normal!
-local function RestoreAddMessage()
-	if intercepting then
-		DEFAULT_CHAT_FRAME.AddMessage = originalAddMessage
-		intercepting = false
-	end
-end
+local hooked = false
 
 -- Steal Blizzard's own wording instead of playing translator ourselves!
 local expectedPrefix = GENERIC_MONEY_GAINED_RECEIPT and GENERIC_MONEY_GAINED_RECEIPT:match("^(.-)%%s")
@@ -53,19 +44,29 @@ local function Gray(str)
 	return GoodOptions.useColor and ("|cff9d9d9d" .. str .. "|r") or str
 end
 
--- Caught it! Splice our total on and let it through.
-local function InterceptedAddMessage(chatFrame, text, ...)
-	if not intercepting or type(text) ~= "string" or not expectedPrefix or not text:find(expectedPrefix, 1, true) then
-		return originalAddMessage(chatFrame, text, ...)
-	end
-	RestoreAddMessage()
+-- Caught it! Splice our total onto the line Blizzard just printed.
+-- Runs tainted after every AddMessage, so a secret line must get nothing but issecretvalue().
+local function MergeIntoReceipt(chatFrame, text)
+	if not pending or issecretvalue(text) or type(text) ~= "string" then return end
+	if not expectedPrefix or not text:find(expectedPrefix, 1, true) then return end
 	local parts = {}
 	for _, entry in ipairs(pending) do
 		parts[#parts + 1] = Gray(entry.msg) .. " " .. ns.formatMoney(entry.cost, entry.negative)
 	end
-	pending.merged = true
-	pending = nil
-	return originalAddMessage(chatFrame, text .. " " .. Gray("(") .. table.concat(parts, Gray(", ")) .. Gray(")"), ...)
+	local merged = text .. " " .. Gray("(") .. table.concat(parts, Gray(", ")) .. Gray(")")
+	local done = false
+	-- shortcut: an identical older receipt still in the history gets the totals too, upgrade if that shows up.
+	chatFrame:TransformMessages(function(message)
+		return not issecretvalue(message) and message == text
+	end, function(_, ...)
+		done = true
+		return merged, ...
+	end)
+	-- Couldn't find it (another addon reworded it?): leave the totals for MERCHANT_CLOSED to print.
+	if done then
+		pending.merged = true
+		pending = nil
+	end
 end
 
 -- Blizzard only speaks up if we walk out richer, and we won't know that till the door closes. Hold it all till then!
@@ -76,10 +77,10 @@ local function Announce(entries)
 		for _, entry in ipairs(entries) do
 			pending[#pending + 1] = entry
 		end
-		if not intercepting then
-			originalAddMessage = DEFAULT_CHAT_FRAME.AddMessage
-			DEFAULT_CHAT_FRAME.AddMessage = InterceptedAddMessage
-			intercepting = true
+		-- Never assign the field ourselves: that taints it for the session and secret chat lines error.
+		if not hooked then
+			hooksecurefunc(DEFAULT_CHAT_FRAME, "AddMessage", MergeIntoReceipt)
+			hooked = true
 		end
 	else
 		for _, entry in ipairs(entries) do
@@ -226,14 +227,12 @@ f:SetScript("OnEvent", function(_, event)
 			local thisVisit = pending
 			if startingMoney and GetMoney() <= startingMoney then
 				-- Walked out no richer? Blizzard's staying quiet, so it's all us!
-				RestoreAddMessage()
 				FlushPending(thisVisit)
 				pending = nil
 			else
 				-- Give Blizzard's line a couple seconds to strut in before we throw in the towel!
 				C_Timer.After(2, function()
 					if pending == thisVisit then
-						RestoreAddMessage()
 						FlushPending(thisVisit)
 						pending = nil
 					end
